@@ -1,3 +1,4 @@
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -45,7 +46,7 @@ async def generate_video(req: VideoRequest):
             
             prompt = requests.utils.quote(f"cinematic storybook illustration, {text[:120]}")
             img_url = f"https://pollinations.ai{prompt}?width=1280&height=720&nologo=true"
-            img_res = requests.get(img_url, timeout=30)
+            img_res = requests.get(img_url, timeout=45)
             with open(img_path, "wb") as f:
                 f.write(img_res.content)
                 
