@@ -1,4 +1,3 @@
-
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -22,6 +21,15 @@ class VideoRequest(BaseModel):
     scenes: list[str]
     voice: str = "te-IN-ShrutiNeural"
 
+def translate_to_english(text: str) -> str:
+    try:
+        base = "https://" + "https://googleapis.com"
+        params = {"client": "gtx", "sl": "auto", "tl": "en", "dt": "t", "q": text[:250]}
+        res = requests.get(base, params=params, timeout=10).json()
+        return "".join([item[0] for item in res[0]])
+    except Exception:
+        return "cinematic mysterious night house scene"
+
 @app.get("/")
 def home():
     return {"status": "Video Engine Running"}
@@ -44,21 +52,27 @@ async def generate_video(req: VideoRequest):
             communicate = edge_tts.Communicate(text, req.voice)
             await communicate.save(audio_path)
             
-            prompt = requests.utils.quote(f"cinematic storybook illustration, {text[:120]}")
-            img_url = f"https://pollinations.ai{prompt}?width=1280&height=720&nologo=true"
+            eng_scene = translate_to_english(text)
+            prompt = requests.utils.quote(f"cinematic storybook illustration, dramatic lighting, {eng_scene}")
+            img_base = "https://" + "image.pollinations.ai/prompt/"
+            img_url = f"{img_base}{prompt}?width=854&height=480&nologo=true"
             img_res = requests.get(img_url, timeout=45)
+            
+            if img_res.status_code != 200 or len(img_res.content) < 1000:
+                raise Exception("Image generation failed")
+                
             with open(img_path, "wb") as f:
                 f.write(img_res.content)
                 
             audio_clip = AudioFileClip(audio_path)
             img_clip = ImageClip(img_path).with_duration(audio_clip.duration)
-            img_clip = img_clip.resized(lambda t: 1 + 0.04 * t)
+            img_clip = img_clip.resized(lambda t: 1 + 0.03 * t)
             video_clip = img_clip.with_audio(audio_clip)
             clips.append(video_clip)
             
         final_video = concatenate_videoclips(clips, method="compose")
         output_path = f"video_{job_id}.mp4"
-        final_video.write_videofile(output_path, fps=24, codec="libx264", audio_codec="aac")
+        final_video.write_videofile(output_path, fps=20, codec="libx264", audio_codec="aac", preset="ultrafast")
         
         for clip in clips:
             clip.close()
