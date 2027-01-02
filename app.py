@@ -9,7 +9,10 @@ import uuid
 import random
 import base64
 import os
-from moviepy import ImageClip, AudioFileClip, concatenate_videoclips
+import textwrap
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from moviepy import ImageClip, AudioFileClip, CompositeVideoClip, concatenate_videoclips
 
 app = FastAPI()
 
@@ -26,6 +29,7 @@ class VideoRequest(BaseModel):
     scenes: list[str]
     voice: str = "te-IN-ShrutiNeural"
     target_seconds: int = 100
+    subtitles: bool = True
     custom_audios: Optional[list[Optional[str]]] = None
 
 def translate_to_english(text: str) -> str:
@@ -36,61 +40,79 @@ def translate_to_english(text: str) -> str:
         res = requests.get(url, params=params, timeout=8).json()
         return "".join([item[0] for item in res[0]])
     except Exception:
-        return "dramatic cinematic story scene"
+        return "cute Indian village cartoon story scene"
 
-def fetch_unique_scene_image(eng_scene: str, img_path: str, idx: int):
-    seed = random.randint(10000, 999999) + idx * 777
-    prompt = requests.utils.quote(f"cinematic storybook digital art, {eng_scene}, unique scene {idx+1}")
-    
-    # 1. Try Pollinations with unique seed & flux model
+def fetch_2d_cartoon_image(eng_scene: str, img_path: str, idx: int):
+    seed = random.randint(10000, 999999) + idx * 888
+    cartoon_prompt = (
+        f"cute 2D Indian village cartoon illustration, flat vector art style, "
+        f"thick clean outlines, bright warm colors, expressive cartoon characters, {eng_scene}"
+    )
+    encoded_prompt = requests.utils.quote(cartoon_prompt)
+    img_host = "image.pollinations.ai"
+
+    for model in ["flux", "turbo"]:
+        try:
+            img_url = f"https://{img_host}/prompt/{encoded_prompt}?width=854&height=480&seed={seed}&model={model}&nologo=true"
+            res = requests.get(img_url, timeout=30)
+            if res.status_code == 200 and len(res.content) > 8000 and len(res.content) != 62781:
+                with open(img_path, "wb") as f:
+                    f.write(res.content)
+                return
+        except Exception:
+            pass
+
     try:
-        img_host = "image.pollinations.ai"
-        img_url = f"https://{img_host}/prompt/{prompt}?width=854&height=480&seed={seed}&model=flux&nologo=true"
-        res = requests.get(img_url, timeout=25)
-        if res.status_code == 200 and len(res.content) > 5000 and len(res.content) != 62781:
+        simple_prompt = requests.utils.quote(f"2D cartoon vector illustration, {eng_scene}")
+        res = requests.get(f"https://{img_host}/prompt/{simple_prompt}?width=854&height=480&seed={seed+1}&nologo=true", timeout=25)
+        if res.status_code == 200 and len(res.content) > 5000:
             with open(img_path, "wb") as f:
                 f.write(res.content)
             return
     except Exception:
         pass
 
-    # 2. Try Wikimedia Commons keyword search
-    try:
-        keywords = "+".join([w for w in eng_scene.split() if len(w) > 3][:3]) or "night+house"
-        wiki_host = "commons.wikimedia.org"
-        wiki_url = f"https://{wiki_host}/w/api.php?action=query&generator=search&gsrsearch={keywords}&gsrnamespace=6&gsrlimit=5&prop=imageinfo&iiprop=url&format=json"
-        headers = {"User-Agent": "YagnamAI/1.0"}
-        w_res = requests.get(wiki_url, headers=headers, timeout=10).json()
-        pages = list(w_res.get("query", {}).get("pages", {}).values())
-        if pages:
-            chosen = pages[idx % len(pages)]
-            pic_url = chosen["imageinfo"][0]["url"]
-            if pic_url.lower().endswith((".jpg", ".jpeg", ".png")):
-                p_res = requests.get(pic_url, headers=headers, timeout=15)
-                if p_res.status_code == 200 and len(p_res.content) > 5000:
-                    with open(img_path, "wb") as f:
-                        f.write(p_res.content)
-                    return
-    except Exception:
-        pass
-
-    # 3. Guaranteed unique photo per scene
     fb_host = "picsum.photos"
     fb_res = requests.get(f"https://{fb_host}/seed/{seed}/854/480", timeout=15)
     with open(img_path, "wb") as f:
         f.write(fb_res.content)
 
-async def process_video_job(job_id: str, scenes: list[str], voice: str, custom_audios: Optional[list[Optional[str]]]):
+def create_bottom_corner_subtitle_clip(caption_text: str, duration: float):
+    # Create transparent overlay 854x480 with caption in bottom-left corner
+    overlay = Image.new("RGBA", (854, 480), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 20)
+    except Exception:
+        font = ImageFont.load_default()
+
+    wrapped = "\n".join(textwrap.wrap(caption_text, width=42)[:2])
+    bbox = draw.multiline_textbbox((0, 0), wrapped, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+
+    # Bottom-left corner placement (not center)
+    x, y = 24, 480 - th - 26
+    draw.rounded_rectangle([x - 10, y - 6, x + tw + 10, y + th + 6], radius=8, fill=(0, 0, 0, 175))
+    draw.multiline_text((x, y), wrapped, font=font, fill=(255, 230, 80, 255))
+
+    return ImageClip(np.array(overlay)).with_duration(duration)
+
+async def process_video_job(
+    job_id: str,
+    scenes: list[str],
+    voice: str,
+    subtitles: bool,
+    custom_audios: Optional[list[Optional[str]]],
+):
     clips = []
     temp_files = []
     try:
         for idx, text in enumerate(scenes):
-            jobs[job_id]["status"] = f"Processing scene {idx + 1} of {len(scenes)}"
+            jobs[job_id]["status"] = f"Drawing 2D cartoon scene {idx + 1} of {len(scenes)}"
             audio_path = f"audio_{job_id}_{idx}.mp3"
             img_path = f"img_{job_id}_{idx}.jpg"
             temp_files.extend([audio_path, img_path])
-            
-            # Use Own Voice if uploaded for this scene, otherwise use AI Voice
+
             has_custom = custom_audios and idx < len(custom_audios) and custom_audios[idx]
             if has_custom:
                 raw_b64 = custom_audios[idx].split(",")[-1]
@@ -99,35 +121,41 @@ async def process_video_job(job_id: str, scenes: list[str], voice: str, custom_a
             else:
                 communicate = edge_tts.Communicate(text, voice)
                 await communicate.save(audio_path)
-            
+
             eng_scene = translate_to_english(text)
-            fetch_unique_scene_image(eng_scene, img_path, idx)
-                
+            fetch_2d_cartoon_image(eng_scene, img_path, idx)
+
             audio_clip = AudioFileClip(audio_path)
-            img_clip = ImageClip(img_path).with_duration(audio_clip.duration)
-            img_clip = img_clip.resized(lambda t: 1 + 0.04 * t)
-            video_clip = img_clip.with_audio(audio_clip)
+            base_clip = ImageClip(img_path).with_duration(audio_clip.duration)
+            base_clip = base_clip.resized(lambda t: 1 + 0.04 * t)
+
+            if subtitles:
+                sub_clip = create_bottom_corner_subtitle_clip(eng_scene, audio_clip.duration)
+                video_clip = CompositeVideoClip([base_clip, sub_clip]).with_audio(audio_clip)
+            else:
+                video_clip = base_clip.with_audio(audio_clip)
+
             clips.append(video_clip)
-            
-        jobs[job_id]["status"] = "Merging final video..."
+
+        jobs[job_id]["status"] = "Merging 2D cartoon video..."
         final_video = concatenate_videoclips(clips, method="compose")
         output_path = f"video_{job_id}.mp4"
-        final_video.write_videofile(output_path, fps=20, codec="libx264", audio_codec="aac", preset="ultrafast")
-        
+        final_video.write_videofile(output_path, fps=24, codec="libx264", audio_codec="aac", preset="ultrafast")
+
         for clip in clips:
             clip.close()
         final_video.close()
         for f_path in temp_files:
             if os.path.exists(f_path):
                 os.remove(f_path)
-                
+
         jobs[job_id] = {"status": "completed", "video_file": output_path}
     except Exception as e:
         jobs[job_id] = {"status": "failed", "error": str(e)}
 
 @app.get("/")
 def home():
-    return {"status": "Yagnam AI Video Engine Running (Own Voice + Unique Images Ready)"}
+    return {"status": "Yagnam AI 2D Cartoon Video Engine Running"}
 
 @app.post("/generate")
 async def generate_video(req: VideoRequest, background_tasks: BackgroundTasks):
@@ -135,7 +163,7 @@ async def generate_video(req: VideoRequest, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail="Scenes cannot be empty")
     job_id = str(uuid.uuid4())[:8]
     jobs[job_id] = {"status": "starting", "video_file": None}
-    background_tasks.add_task(process_video_job, job_id, req.scenes, req.voice, req.custom_audios)
+    background_tasks.add_task(process_video_job, job_id, req.scenes, req.voice, req.subtitles, req.custom_audios)
     return {"message": "Started", "job_id": job_id}
 
 @app.get("/status/{job_id}")
